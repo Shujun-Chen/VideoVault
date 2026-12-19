@@ -33,7 +33,7 @@
 需要 macOS 13+ 和 Xcode Command Line Tools。
 
 ```bash
-git clone https://github.com/heyMerlin/VideoVault.git
+git clone https://github.com/Shujun-Chen/VideoVault.git
 cd VideoVault
 make install          # 编译并安装到 ~/.local/bin/videovault
 ```
