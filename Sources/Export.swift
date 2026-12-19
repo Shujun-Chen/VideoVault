@@ -39,21 +39,36 @@ func cmdList(_ o: ListOptions) {
 
     let df = DateFormatter()
     df.dateFormat = "yyyy-MM-dd HH:mm"
-    print("视频总数: \(total) 个" + (o.album.map { "（相册「\($0)」）" } ?? ""))
+    say("视频总数: \(total) 个" + (o.album.map { "（相册「\($0)」）" } ?? ""))
     if let s = minDate, let e = maxDate {
-        print("拍摄日期范围: \(df.string(from: s)) ~ \(df.string(from: e))")
+        say("拍摄日期范围: \(df.string(from: s)) ~ \(df.string(from: e))")
     }
-    print("总大小约: \(humanSize(allSize))，总时长约: \(Int(allSecs / 60)) 分钟\n")
-    print("按年份分布:")
+    say("总大小约: \(humanSize(allSize))，总时长约: \(Int(allSecs / 60)) 分钟\n")
+    say("按年份分布:")
     for year in byYear.keys.sorted() {
         let v = byYear[year]!
-        print("  \(year) 年: \(v.count) 个, \(humanSize(v.size))")
+        say("  \(year) 年: \(v.count) 个, \(humanSize(v.size))")
     }
     let orphan = fetch.objects(at: IndexSet(integersIn: 0..<min(total, fetch.count)))
         .filter { albums[$0.localIdentifier] == nil }.count
     if orphan > 0 && o.album == nil {
-        print("\n其中 \(orphan) 个不在任何个人相册中（仍会全部导出）")
+        say("\n其中 \(orphan) 个不在任何个人相册中（仍会全部导出）")
     }
+
+    var fields: [String: Any] = [
+        "total": total,
+        "bytes": Int(allSize),
+        "seconds": Int(allSecs),
+        "orphans": orphan,
+        "years": byYear.keys.sorted().map { y -> [String: Any] in
+            let v = byYear[y]!
+            return ["year": y, "count": v.count, "bytes": Int(v.size)]
+        },
+    ]
+    if let album = o.album { fields["album"] = album }
+    if let s = minDate { fields["minDate"] = isoString(s) }
+    if let e = maxDate { fields["maxDate"] = isoString(e) }
+    emit("list", fields)
 }
 
 // MARK: - export 命令
@@ -112,11 +127,23 @@ func cmdExport(_ o: ExportOptions) {
     if o.excludeDays > 0 {
         let df2 = DateFormatter()
         df2.dateFormat = "yyyy-MM-dd"
-        print("已排除最近 \(o.excludeDays) 天（\(df2.string(from: recentCutoff!)) 起）拍摄的 \(excludedRecent) 个视频")
+        say("已排除最近 \(o.excludeDays) 天（\(df2.string(from: recentCutoff!)) 起）拍摄的 \(excludedRecent) 个视频")
     }
-    print("共 \(targets.count) 个视频匹配条件，已导出 \(skipped) 个（断点续传跳过），本次待导出 \(pending.count) 个")
+    say("共 \(targets.count) 个视频匹配条件，已导出 \(skipped) 个（断点续传跳过），本次待导出 \(pending.count) 个")
+    emit("exportPlan", [
+        "targets": targets.count,
+        "skipped": skipped,
+        "pending": pending.count,
+        "excludedRecent": excludedRecent,
+        "excludeDays": o.excludeDays,
+        "manifest": manifestPath.path,
+        "outDir": o.outDir.path,
+        "batchSize": 150,
+    ])
     if pending.isEmpty {
-        print("清单位置: \(manifestPath.path)")
+        say("清单位置: \(manifestPath.path)")
+        emit("exportSummary", ["ok": 0, "failed": 0, "bytes": 0, "seconds": 0,
+                               "pendingAtStart": 0, "restart": false, "complete": true])
         return
     }
 
@@ -145,30 +172,59 @@ func cmdExport(_ o: ExportOptions) {
         autoreleasepool {
             let dateStr = asset.creationDate.map { df.string(from: $0) } ?? "?"
             let name = PHAssetResource.assetResources(for: asset).first?.filename ?? "?"
-            print("[\(idx + 1)/\(pending.count)] \(name)  \(dateStr)  …", terminator: "")
+            sayPartial("[\(idx + 1)/\(pending.count)] \(name)  \(dateStr)  …")
 
             do {
                 let entry = try exportOne(asset, o: o, albums: albums, mfHandle: mfHandle)
                 okCount += 1
                 sessionExported += 1
                 totalBytes += entry.fileSize ?? 0
-                print(" 完成（\(humanSize(entry.fileSize ?? 0))）")
+                say(" 完成（\(humanSize(entry.fileSize ?? 0))）")
+                emit("item", [
+                    "index": idx + 1,
+                    "total": pending.count,
+                    "file": name,
+                    "date": entry.creationDate,
+                    "status": "ok",
+                    "size": Int(entry.fileSize ?? 0),
+                    "version": entry.version,
+                    "exportedFile": entry.exportedFile,
+                ])
             } catch {
                 failCount += 1
-                print(" 失败: \(error.localizedDescription)")
+                say(" 失败: \(error.localizedDescription)")
+                var fields: [String: Any] = [
+                    "index": idx + 1,
+                    "total": pending.count,
+                    "file": name,
+                    "status": "fail",
+                    "error": error.localizedDescription,
+                ]
+                if let code = photosErrorCode(error) { fields["photosError"] = code }
+                emit("item", fields)
             }
         }
         Thread.sleep(forTimeInterval: 1)  // 给照片守护进程一点清理时间
         if sessionExported >= sessionBatch {
-            print("\n本批 \(sessionExported) 个完成，进程自动重启以释放内存（调度器会立即续传）")
+            say("\n本批 \(sessionExported) 个完成，进程自动重启以释放内存（调度器会立即续传）")
+            emit("batchDone", ["exported": sessionExported, "batchSize": sessionBatch, "total": pending.count])
             break
         }
     }
 
     let elapsed = Date().timeIntervalSince(started)
-    print("\n导出完成: 成功 \(okCount) 个，失败 \(failCount) 个，共 \(humanSize(totalBytes))，耗时 \(Int(elapsed)) 秒")
-    print("清单位置: \(manifestPath.path)")
+    say("\n导出完成: 成功 \(okCount) 个，失败 \(failCount) 个，共 \(humanSize(totalBytes))，耗时 \(Int(elapsed)) 秒")
+    say("清单位置: \(manifestPath.path)")
     if failCount > 0 { errPrint("有失败项，可重新运行同一命令自动续传") }
+    emit("exportSummary", [
+        "ok": okCount,
+        "failed": failCount,
+        "bytes": Int(totalBytes),
+        "seconds": Int(elapsed),
+        "pendingAtStart": pending.count,
+        "restart": sessionExported >= sessionBatch,
+        "complete": okCount + failCount >= pending.count || sessionExported >= sessionBatch,
+    ])
 }
 
 func exportOne(_ asset: PHAsset, o: ExportOptions, albums: [String: [String]], mfHandle: FileHandle) throws -> ManifestEntry {
@@ -195,7 +251,7 @@ func exportOne(_ asset: PHAsset, o: ExportOptions, albums: [String: [String]], m
         } catch {
             lastError = error
             if candidates.count > 1 {
-                print("\n  \(ver) 版本导出失败，尝试回退…", terminator: "")
+                sayPartial("\n  \(ver) 版本导出失败，尝试回退…")
             }
         }
     }
@@ -239,7 +295,7 @@ private func writeOne(_ chosen: PHAssetResource, version: String, asset: PHAsset
         if attempt < 2 {
             try? FileManager.default.removeItem(at: outURL)  // 清掉写了一半的文件
             Thread.sleep(forTimeInterval: attempt == 0 ? 5 : 15)
-            print("\n  下载失败(进度\(lastProgressPct)%)，重试 \(attempt + 1)/2 …", terminator: "")
+            sayPartial("\n  下载失败(进度\(lastProgressPct)%)，重试 \(attempt + 1)/2 …")
             lastProgressPct = -1
         }
     }

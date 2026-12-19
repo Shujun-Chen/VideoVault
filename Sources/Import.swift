@@ -60,19 +60,34 @@ func cmdImport(_ o: ImportOptions) {
     let importedUUIDs = Set(already.map { $0.uuid })
 
     let pending = entries.filter { !importedUUIDs.contains($0.uuid) }
-    print("清单共 \(entries.count) 个视频，已导入 \(entries.count - pending.count) 个，本次待导入 \(pending.count) 个")
+    say("清单共 \(entries.count) 个视频，已导入 \(entries.count - pending.count) 个，本次待导入 \(pending.count) 个")
+    emit("importPlan", [
+        "total": entries.count,
+        "already": entries.count - pending.count,
+        "pending": pending.count,
+        "dryRun": o.dryRun,
+        "dir": o.dir.path,
+        "manifest": o.dir.appendingPathComponent("manifest.jsonl").path,
+    ])
     if pending.isEmpty {
-        print("全部已导入，无需操作")
+        say("全部已导入，无需操作")
+        emit("importSummary", ["ok": 0, "mismatch": 0, "failed": 0, "seconds": 0, "pendingAtStart": 0, "complete": true])
         return
     }
 
     if o.dryRun {
-        print("\n预览（未实际导入）:")
+        say("\n预览（未实际导入）:")
         for e in pending {
             let albums = o.album.map { [$0] } ?? e.albums
-            print("  \(e.exportedFile)  拍摄时间 \(e.creationDate)  \(albums.isEmpty ? "" : "→ 相册: \(albums.joined(separator: "、"))")")
+            say("  \(e.exportedFile)  拍摄时间 \(e.creationDate)  \(albums.isEmpty ? "" : "→ 相册: \(albums.joined(separator: "、"))")")
+            emit("importPreviewItem", [
+                "file": e.exportedFile,
+                "date": e.creationDate,
+                "albums": albums,
+                "size": Int(e.fileSize ?? 0),
+            ])
         }
-        print("\n去掉 --dry-run 后执行导入")
+        say("\n去掉 --dry-run 后执行导入")
         return
     }
 
@@ -86,19 +101,23 @@ func cmdImport(_ o: ImportOptions) {
         autoreleasepool {
             let fileURL = o.dir.appendingPathComponent(e.exportedFile)
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                print("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  文件缺失，跳过")
+                say("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  文件缺失，跳过")
+                emit("item", ["index": idx + 1, "total": pending.count, "file": e.exportedFile,
+                              "status": "fail", "error": "文件缺失（导出文件不在目录中）"])
                 failed += 1
                 return
             }
             guard let creation = parseISO(e.creationDate) else {
-                print("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  清单日期无法解析，跳过")
+                say("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  清单日期无法解析，跳过")
+                emit("item", ["index": idx + 1, "total": pending.count, "file": e.exportedFile,
+                              "status": "fail", "error": "清单日期无法解析"])
                 failed += 1
                 return
             }
 
             let albumNames = o.album.map { [$0] } ?? e.albums
             var newID: String?
-            var importError: String?
+            var importError: NSError?
 
             do {
                 try PHPhotoLibrary.shared().performChangesAndWait {
@@ -126,11 +145,16 @@ func cmdImport(_ o: ImportOptions) {
                     }
                 }
             } catch {
-                importError = error.localizedDescription
+                importError = error as NSError
             }
 
             if let err = importError {
-                print("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  失败: \(err)")
+                say("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  失败: \(err.localizedDescription)")
+                var fields: [String: Any] = ["index": idx + 1, "total": pending.count,
+                                             "file": e.exportedFile, "status": "fail",
+                                             "error": err.localizedDescription]
+                if err.domain == "PHPhotosErrorDomain" { fields["photosError"] = err.code }
+                emit("item", fields)
                 failed += 1
                 return
             }
@@ -150,26 +174,35 @@ func cmdImport(_ o: ImportOptions) {
                 )
                 appendRecord(record, to: o.dir)
             }
+            let expected = isoString(creation)
             if dateOK {
                 ok += 1
-                print("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  ✓ 日期已恢复: \(df.string(from: creation))")
+                say("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  ✓ 日期已恢复: \(df.string(from: creation))")
+                emit("item", ["index": idx + 1, "total": pending.count, "file": e.exportedFile,
+                              "status": "ok", "date": expected, "shown": expected])
             } else {
                 mismatch += 1
                 let shown = (newID.flatMap {
                     PHAsset.fetchAssets(withLocalIdentifiers: [$0], options: nil).firstObject
                 })?.creationDate.map { df.string(from: $0) } ?? "?"
-                print("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  ⚠ 日期不一致（期望 \(df.string(from: creation))，实际 \(shown)）")
+                say("[\(idx + 1)/\(pending.count)] \(e.exportedFile)  ⚠ 日期不一致（期望 \(df.string(from: creation))，实际 \(shown)）")
+                emit("item", ["index": idx + 1, "total": pending.count, "file": e.exportedFile,
+                              "status": "mismatch", "date": expected, "shown": shown])
             }
         }
         Thread.sleep(forTimeInterval: 1)
     }
 
     let elapsed = Int(Date().timeIntervalSince(started))
-    print("\n导入完成: 成功 \(ok) 个，日期异常 \(mismatch) 个，失败 \(failed) 个，耗时 \(elapsed) 秒")
+    say("\n导入完成: 成功 \(ok) 个，日期异常 \(mismatch) 个，失败 \(failed) 个，耗时 \(elapsed) 秒")
     if ok > 0 {
-        print("已写入 \(o.dir.appendingPathComponent("imported.log.jsonl").path)")
-        print("确认无误后，可用 `videovault delete \(o.dir.path) --confirm` 删除这些导入的测试/重复项，或自行在相册中删除")
+        say("已写入 \(o.dir.appendingPathComponent("imported.log.jsonl").path)")
+        say("确认无误后，可用 `videovault delete \(o.dir.path) --confirm` 删除这些导入的测试/重复项，或自行在相册中删除")
     }
+    emit("importSummary", [
+        "ok": ok, "mismatch": mismatch, "failed": failed, "seconds": elapsed,
+        "pendingAtStart": pending.count, "complete": ok + mismatch + failed >= pending.count,
+    ])
 }
 
 /// 根据扩展名判断是否为视频文件
@@ -206,13 +239,22 @@ func cmdVerify(_ dir: URL) {
         checked += 1
         if let shown = asset?.creationDate, abs(shown.timeIntervalSince(creation)) < 1.0 {
             good += 1
+            emit("verifyItem", ["file": e.exportedFile, "status": "ok",
+                                "expected": isoString(creation), "shown": isoString(shown)])
         } else {
             bad += 1
             let shown = asset?.creationDate.map { df.string(from: $0) } ?? "（已删除）"
-            print("✗ \(e.exportedFile): 清单 \(df.string(from: creation)) / 相册 \(shown)")
+            say("✗ \(e.exportedFile): 清单 \(df.string(from: creation)) / 相册 \(shown)")
+            var fields: [String: Any] = ["file": e.exportedFile, "status": "bad",
+                                         "expected": isoString(creation),
+                                         "shownText": shown,
+                                         "missing": asset == nil]
+            if let s = asset?.creationDate { fields["shown"] = isoString(s) }
+            emit("verifyItem", fields)
         }
     }
-    print("\n核对完成: \(checked) 个中日期正确 \(good) 个，异常 \(bad) 个")
+    say("\n核对完成: \(checked) 个中日期正确 \(good) 个，异常 \(bad) 个")
+    emit("verifySummary", ["checked": checked, "good": good, "bad": bad])
 }
 
 // MARK: - delete 命令：清理通过 import 导入的测试/重复视频
@@ -220,21 +262,26 @@ func cmdVerify(_ dir: URL) {
 func cmdDelete(_ dir: URL, confirm: Bool) {
     authorize()
     let log = loadImportedLog(dir)
-    if log.isEmpty { print("imported.log.jsonl 为空，没有可删除的导入记录"); return }
+    if log.isEmpty {
+        say("imported.log.jsonl 为空，没有可删除的导入记录")
+        emit("deletePreview", ["count": 0])
+        return
+    }
 
     let ids = log.map { $0.localIdentifier }
     let fetch = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
     let df = DateFormatter()
     df.dateFormat = "yyyy-MM-dd HH:mm"
-    print("以下 \(fetch.count) 个视频是通过本工具导入的（删除后可在相册\"最近删除\"恢复）:")
+    say("以下 \(fetch.count) 个视频是通过本工具导入的（删除后可在相册\"最近删除\"恢复）:")
     fetch.enumerateObjects { a, _, _ in
         let d = a.creationDate.map { df.string(from: $0) } ?? "?"
         let name = PHAssetResource.assetResources(for: a).first?.filename ?? "?"
-        print("  \(name)  拍摄时间 \(d)")
+        say("  \(name)  拍摄时间 \(d)")
     }
+    emit("deletePreview", ["count": fetch.count, "confirm": confirm])
 
     guard confirm else {
-        print("\n预览模式，未删除。确认执行请加 --confirm")
+        say("\n预览模式，未删除。确认执行请加 --confirm")
         return
     }
     var assets: [PHAsset] = []
@@ -243,7 +290,8 @@ func cmdDelete(_ dir: URL, confirm: Bool) {
         try PHPhotoLibrary.shared().performChangesAndWait {
             PHAssetChangeRequest.deleteAssets(assets as NSArray)
         }
-        print("已删除 \(assets.count) 个视频（可在\"最近删除\"中找回）")
+        say("已删除 \(assets.count) 个视频（可在\"最近删除\"中找回）")
+        emit("deleteSummary", ["deleted": assets.count])
     } catch {
         fail("删除失败: \(error.localizedDescription)")
     }

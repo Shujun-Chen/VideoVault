@@ -20,7 +20,7 @@ func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
     authorize()
     let entries = loadManifest(dir)
     let ids = entries.map { $0.uuid }
-    print("清单记录 \(entries.count) 个已导出视频，正在与相册库匹配…")
+    say("清单记录 \(entries.count) 个已导出视频，正在与相册库匹配…")
 
     let opts = PHFetchOptions()
     opts.includeHiddenAssets = true
@@ -37,24 +37,24 @@ func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
         else { assets.append(a) }
     }
     notFound = ids.count - Int(fetch.count)
-    if notVideo > 0 { print("⚠ 跳过 \(notVideo) 个非视频资产（清单异常，请报告）") }
-    if notFound > 0 { print("相册中已不存在 \(notFound) 个（可能已被手动删除），自动跳过") }
+    if notVideo > 0 { say("⚠ 跳过 \(notVideo) 个非视频资产（清单异常，请报告）") }
+    if notFound > 0 { say("相册中已不存在 \(notFound) 个（可能已被手动删除），自动跳过") }
 
+    let sharedBytes = sharedAssets.reduce(Int64(0)) { sum, a in
+        sum + (entries.first { $0.uuid == a.localIdentifier }?.fileSize ?? 0)
+    }
     if !sharedAssets.isEmpty {
-        let sharedBytes = sharedAssets.reduce(Int64(0)) { sum, a in
-            sum + (entries.first { $0.uuid == a.localIdentifier }?.fileSize ?? 0)
-        }
         if includeShared {
-            print("⚠ 包含 \(sharedAssets.count) 个 iCloud 共享图库视频（\(humanSize(sharedBytes))）——已指定 --include-shared")
+            say("⚠ 包含 \(sharedAssets.count) 个 iCloud 共享图库视频（\(humanSize(sharedBytes))）——已指定 --include-shared")
             assets += sharedAssets
         } else {
-            print("🛡 已跳过 \(sharedAssets.count) 个 iCloud 共享图库视频（\(humanSize(sharedBytes))），它们归家庭成员共用，不受影响")
-            print("   （如确需一并删除，请加 --include-shared）")
+            say("🛡 已跳过 \(sharedAssets.count) 个 iCloud 共享图库视频（\(humanSize(sharedBytes))），它们归家庭成员共用，不受影响")
+            say("   （如确需一并删除，请加 --include-shared）")
         }
     }
 
     if limit > 0 && limit < assets.count {
-        print("⚠ --limit \(limit)：本次只处理前 \(limit) 个（按拍摄时间从旧到新）")
+        say("⚠ --limit \(limit)：本次只处理前 \(limit) 个（按拍摄时间从旧到新）")
         assets = Array(assets.sorted { ($0.creationDate ?? .distantPast) < ($1.creationDate ?? .distantPast) }.prefix(limit))
     }
 
@@ -70,11 +70,11 @@ func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
     let df = DateFormatter()
     df.dateFormat = "yyyy-MM-dd HH:mm"
     let range = dates.isEmpty ? "?" : "\(df.string(from: dates.min()!)) ～ \(df.string(from: dates.max()!))"
-    print("\n即将从相册删除 \(assets.count) 个已导出视频:")
-    print("  总大小: \(humanSize(totalBytes))（约占 iCloud \(humanSize(totalBytes))）")
-    print("  拍摄时间范围: \(range)")
+    say("\n即将从相册删除 \(assets.count) 个已导出视频:")
+    say("  总大小: \(humanSize(totalBytes))（约占 iCloud \(humanSize(totalBytes))）")
+    say("  拍摄时间范围: \(range)")
 
-    print("""
+    say("""
     \n⚠ 删除说明:
     - 将同步删除到所有登录同一 Apple ID 的设备（iPhone/iPad）
     - 删除后进入相册"最近删除"，30 天内可恢复
@@ -82,8 +82,25 @@ func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
     - 导出文件不受影响，仍在 \(dir.path)
     - 想找回: videovault import <目录> 即可按原日期全部导回
     """)
+
+    var previewFields: [String: Any] = [
+        "deleteCount": assets.count,
+        "deleteBytes": Int(totalBytes),
+        "sharedCount": sharedAssets.count,
+        "sharedBytes": Int(sharedBytes),
+        "notFound": notFound,
+        "notVideo": notVideo,
+        "includeShared": includeShared,
+        "confirm": confirm,
+        "dir": dir.path,
+        "dateRange": dates.isEmpty ? "" : range,
+    ]
+    if let s = dates.min() { previewFields["minDate"] = isoString(s) }
+    if let e = dates.max() { previewFields["maxDate"] = isoString(e) }
+    emit("purgePreview", previewFields)
+
     guard confirm else {
-        print("预览模式，未删除。确认执行请加 --confirm")
+        say("预览模式，未删除。确认执行请加 --confirm")
         return
     }
 
@@ -100,17 +117,26 @@ func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
                     PHAssetChangeRequest.deleteAssets(chunk as NSArray)
                 }
                 deleted += chunk.count
-                print("  已删除 \(deleted)/\(assets.count) 个…", terminator: "\r")
+                sayPartial("  已删除 \(deleted)/\(assets.count) 个…\r")
+                emit("purgeProgress", ["deleted": deleted, "total": assets.count])
             } catch {
-                print("\n本批 \(chunk.count) 个删除失败: \(error.localizedDescription)")
+                say("\n本批 \(chunk.count) 个删除失败: \(error.localizedDescription)")
+                var fields: [String: Any] = ["error": error.localizedDescription,
+                                             "failedBatch": chunk.count,
+                                             "deleted": deleted,
+                                             "total": assets.count]
+                if let code = photosErrorCode(error) { fields["photosError"] = code }
+                emit("purgeError", fields)
             }
         }
         idx += batch
         Thread.sleep(forTimeInterval: 0.5)
     }
-    print("\n删除完成: \(deleted)/\(assets.count) 个已进入\"最近删除\"（30 天内可恢复）")
-    print("耗时 \(Int(Date().timeIntervalSince(started))) 秒")
-    print("\n下一步: 打开相册 App → 最近删除 → 清空，iCloud 空间即释放")
+    say("\n删除完成: \(deleted)/\(assets.count) 个已进入\"最近删除\"（30 天内可恢复）")
+    say("耗时 \(Int(Date().timeIntervalSince(started))) 秒")
+    say("\n下一步: 打开相册 App → 最近删除 → 清空，iCloud 空间即释放")
+    emit("purgeSummary", ["deleted": deleted, "total": assets.count,
+                          "seconds": Int(Date().timeIntervalSince(started))])
 }
 
 /// 判断资产是否属于 iCloud 共享图库（非"共享相簿"）

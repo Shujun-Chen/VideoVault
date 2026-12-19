@@ -111,6 +111,7 @@ func errPrint(_ msg: String) {
 
 func fail(_ msg: String) -> Never {
     errPrint("错误: \(msg)")
+    emitError(msg)
     exit(1)
 }
 
@@ -118,19 +119,22 @@ func fail(_ msg: String) -> Never {
 
 func authorize() {
     var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    emit("auth", ["status": statusString(status)])
     if status == .authorized || status == .limited { return }
-    print("当前授权状态: \(statusString(status))")
+    say("当前授权状态: \(statusString(status))")
     if status != .notDetermined {
-        fail("照片访问已被拒绝。请到 系统设置 > 隐私与安全性 > 照片，为运行本程序的终端应用勾选\"允许完整访问\"，然后重新运行")
+        fail("照片访问已被拒绝。请到 系统设置 > 隐私与安全性 > 照片，为运行本程序的应用勾选\"允许完整访问\"，然后重新运行")
     }
-    print("等待照片访问授权…（请在弹窗中点\"允许\"）")
+    say("等待照片访问授权…（请在弹窗中点\"允许\"）")
     let sem = DispatchSemaphore(value: 0)
     PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in sem.signal() }
     sem.wait()
     status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     guard status == .authorized || status == .limited else {
+        emit("auth", ["status": statusString(status)])
         fail("未获得照片访问权限（\(statusString(status))）。可到 系统设置 > 隐私与安全性 > 照片 中开启，或运行 `tccutil reset Photos` 后重试")
     }
+    emit("auth", ["status": statusString(status)])
 }
 
 func statusString(_ s: PHAuthorizationStatus) -> String {

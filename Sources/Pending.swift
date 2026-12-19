@@ -19,21 +19,29 @@ func cmdPending(_ dir: URL, excludeDays: Int) {
 
     let df = DateFormatter()
     df.dateFormat = "yyyy-MM-dd HH:mm:ss"
-    print("真正待导出（已排除最近 \(excludeDays) 天）: \(pending.count) 个\n")
+    say("真正待导出（已排除最近 \(excludeDays) 天）: \(pending.count) 个\n")
+    emit("pendingPlan", ["pending": pending.count, "excludeDays": excludeDays, "dir": dir.path])
     for (i, a) in pending.enumerated() {
         let res = PHAssetResource.assetResources(for: a)
         let orig = res.first { $0.type == .video }
         let edit = res.first { $0.type == .fullSizeVideo }
         let name = orig?.filename ?? edit?.filename ?? "?"
         let date = a.creationDate.map { df.string(from: $0) } ?? "?"
-        print("[\(i)] \(name)  \(date)")
-        print("    uuid=\(a.localIdentifier)")
-        print("    hasAdjustments=\(a.hasAdjustments)  duration=\(String(format: "%.0f", a.duration))s  \(a.pixelWidth)x\(a.pixelHeight)")
+        say("[\(i)] \(name)  \(date)")
+        say("    uuid=\(a.localIdentifier)")
+        say("    hasAdjustments=\(a.hasAdjustments)  duration=\(String(format: "%.0f", a.duration))s  \(a.pixelWidth)x\(a.pixelHeight)")
         for r in res {
             let sz = resourceFileSize(r).map { humanSize($0) } ?? "?"
             let la = (r.value(forKey: "locallyAvailable") as? Bool).map { "local=\($0)" } ?? ""
-            print("    res type=\(r.type.rawValue) \(r.filename) \(sz) \(la)")
+            say("    res type=\(r.type.rawValue) \(r.filename) \(sz) \(la)")
         }
+        emit("pendingItem", [
+            "index": i,
+            "file": name,
+            "date": a.creationDate.map(isoString) ?? "",
+            "size": Int(orig.flatMap { resourceFileSize($0) } ?? 0),
+            "hasAdjustments": a.hasAdjustments,
+        ])
     }
-    print("\n合计 \(pending.count) 个")
+    say("\n合计 \(pending.count) 个")
 }

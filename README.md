@@ -4,6 +4,8 @@
 
 > 命令行工具，无需 GUI。适合视频占满 iCloud、又不想丢失时间线的人。
 
+也提供原生 macOS 图形界面 `VideoVault.app`，给不想开终端的用户走完「查看占用 → 导出 → 删除 → 导回」。GUI 只是现有 CLI 的外壳：所有 PhotoKit 操作仍由 `videovault` 完成，图形层不重写任何相册逻辑。
+
 ## 为什么日期不会乱
 
 导入时通过系统 PhotoKit 接口把拍摄日期（`creationDate`）**精确写进相册数据库**，完全不依赖视频文件的内嵌元数据。
@@ -31,7 +33,7 @@
 需要 macOS 13+ 和 Xcode Command Line Tools。
 
 ```bash
-git clone https://github.com/<your-name>/VideoVault.git
+git clone https://github.com/heyMerlin/VideoVault.git
 cd VideoVault
 make install          # 编译并安装到 ~/.local/bin/videovault
 ```
@@ -119,15 +121,47 @@ videovault list    # 会直接提示当前授权状态
 ```
 Sources/
   main.swift      命令行入口与参数解析
+  Output.swift    输出通道：默认原样 stdout，--json 时 stdout 只留 JSON 事件
   Models.swift    数据模型、日期/文件工具、授权
   Export.swift    list / export
   Import.swift    import / verify / delete
   Purge.swift     purge（含共享图库保护）
   Pending.swift   待导出列表
   Inspect.swift   单资产资源诊断
+GUI/
+  App/            SwiftUI 入口、主模型（任务编排 + 进度）、通用组件
+  Support/        CLI 定位、子进程流式管道、JSON 事件解析、权限、目录读取
+  Views/          概览 / 导出 / 删除 / 导回 四个页面
+  Resources/      Info.plist（含 NSPhotoLibraryUsageDescription）
 Tools/
   verify-integrity.py   全量 sha256 校验
+  smoke-test.sh         不需要照片权限的安全自检
+build-gui.sh            编译并打包 VideoVault.app
 ```
+
+## 图形界面（可选）
+
+```bash
+make gui          # 编译并打包到 build/VideoVault.app
+make gui-run      # 打包并打开
+```
+
+界面里的四步对应四条 CLI 命令，参数与语义完全沿用 CLI：
+
+| 界面 | 实际调用 | 说明 |
+|---|---|---|
+| 概览 | `videovault list --json` | 数量、大小、年份分布、拍摄范围 |
+| 导出 | `videovault export <目录> --json` | 流式进度；**自动循环续跑**，直到待导出 0 个 |
+| 删除 | `videovault purge <目录> --json` → 确认后 `--confirm` | 先只读预览，再二次确认；共享图库默认跳过 |
+| 导回 | `videovault import <目录> --json` + `verify` | 流式进度、可中断续传，完成后自动核对日期 |
+
+几点说明：
+
+- **`--json` 是向后兼容的附加开关**。不加时输出与以前逐字一致；加上后 stdout 只有一行一个的 JSON 事件，人类可读文本转到 stderr，manifest 格式不变。
+- **每 150 个自动退出**：CLI 跑到 150 个会主动退出以释放 PhotoKit 内存。GUI 把它当作「本批完成」，立刻再调一次续跑，进度跨批次累积。
+- **窗口与长任务**：任务运行中关闭窗口不会静默杀进程；退出 App 时会提示，确认后才中断。
+- **照片权限**：App 自己带 `NSPhotoLibraryUsageDescription`，作为 CLI 的父进程，CLI 继承这份 TCC 授权。首次使用请在界面里点一次「申请 / 检查」。
+- 构建脚本优先使用 Xcode 工具链（SwiftUI 的 `@State` 等宏需要 Xcode 自带的宏插件；只有 Command Line Tools 时无法编译 GUI 源码）。
 
 ## 数据文件说明
 

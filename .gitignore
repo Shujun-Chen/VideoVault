@@ -4,6 +4,7 @@
 
 # 构建产物
 videovault
+build/
 .build/
 *.o
 *.dSYM/

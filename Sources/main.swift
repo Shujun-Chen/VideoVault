@@ -9,6 +9,10 @@ let usage = """
 VideoVault — 苹果相册视频灵活导出/导入（拍摄日期保持不乱）
 
 用法:
+  videovault <命令> <参数…> [--json]
+      加 --json 时 stdout 只输出一行一个的 JSON 事件，人类可读文本转到 stderr
+      （GUI 依赖这个开关；不加时输出与以前完全一致）
+
   videovault list [--album 相册名]
       概览相册中的视频数量、大小、年份分布
 
@@ -63,7 +67,7 @@ VideoVault — 苹果相册视频灵活导出/导入（拍摄日期保持不乱�
 
 // MARK: 参数解析
 
-let boolFlags: Set<String> = ["--favorites", "--dry-run", "--confirm", "--no-dedup", "--help", "-h", "--include-shared"]
+let boolFlags: Set<String> = ["--favorites", "--dry-run", "--confirm", "--no-dedup", "--help", "-h", "--include-shared", "--json"]
 
 var positional: [String] = []
 var flags: [String: String] = [:]
@@ -90,6 +94,9 @@ while i < argv.count {
     }
 }
 
+// --json 必须在任何输出前生效：stdout 只留 JSON 事件，人类可读文本转 stderr
+OutputMode.json = bools.contains("--json")
+
 func expandPath(_ p: String) -> URL {
     var path = p
     if path.hasPrefix("~") {
@@ -101,12 +108,12 @@ func expandPath(_ p: String) -> URL {
 // MARK: 分发
 
 if bools.contains("--help") || bools.contains("-h") || argv.isEmpty {
-    print(usage)
+    say(usage)
     exit(0)
 }
 
 guard let cmd = positional.first else {
-    print(usage)
+    say(usage)
     exit(0)
 }
 
@@ -169,6 +176,6 @@ case "pending":
     cmdPending(expandPath(positional[1]), excludeDays: ed)
 
 default:
-    print(usage)
+    say(usage)
     fail("未知命令: \(cmd)")
 }
