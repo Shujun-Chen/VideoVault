@@ -14,7 +14,13 @@ final class CLIProcess {
     private var stderrBuffer = Data()
     private let queue = DispatchQueue(label: "videovault.gui.cli", qos: .userInitiated)
 
-    private(set) var isRunning = false
+    // isRunning 在后台队列读，写入都发生在主线程（start / terminationHandler），用锁保证可见性
+    private let stateLock = NSLock()
+    private var _isRunning = false
+    var isRunning: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _isRunning
+    }
     private(set) var cancellationRequested = false
     private var terminating = false
 
@@ -49,7 +55,7 @@ final class CLIProcess {
                 self.flushRemaining()
                 let code = proc.terminationStatus
                 DispatchQueue.main.async {
-                    self.isRunning = false
+                    self.setRunning(false)
                     self.onExit?(code)
                 }
             }
@@ -58,7 +64,13 @@ final class CLIProcess {
 
     func start() throws {
         try process.run()
-        isRunning = true
+        setRunning(true)
+    }
+
+    private func setRunning(_ value: Bool) {
+        stateLock.lock()
+        _isRunning = value
+        stateLock.unlock()
     }
 
     /// 请求取消：先 SIGTERM（CLI 会立刻停在当前条目），5 秒内没退出再 SIGKILL。
@@ -70,16 +82,21 @@ final class CLIProcess {
         process.terminate()
         let pid = process.processIdentifier
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [weak self] in
-            guard let self = self, self.isRunning else { return }
-            kill(pid, SIGKILL)
-            _ = self
+            self?.queue.async {
+                guard let self = self, self.isRunning else { return }
+                kill(pid, SIGKILL)
+            }
         }
     }
 
     private func consume(chunk: Data, isError: Bool) {
         guard !chunk.isEmpty else {
-            // EOF
-            if isError { stdoutPipe.fileHandleForReading.readabilityHandler = nil }
+            // EOF：可读句柄返回空数据即流已关闭，把对应 handler 置空避免继续回调
+            if isError {
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+            } else {
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            }
             return
         }
         if isError {

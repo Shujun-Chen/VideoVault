@@ -227,7 +227,8 @@ func cmdVerify(_ dir: URL) {
     authorize()
     let entries = loadManifest(dir)
     let log = loadImportedLog(dir)
-    let byUUID = Dictionary(log.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
+    // 同一视频可能被删除后重新导入多次；核对应以最后一次导入的新资产为准。
+    let byUUID = Dictionary(log.map { ($0.uuid, $0) }, uniquingKeysWith: { _, latest in latest })
 
     var checked = 0, good = 0, bad = 0
     let df = DateFormatter()

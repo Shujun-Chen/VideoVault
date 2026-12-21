@@ -54,7 +54,13 @@ func parseDay(_ s: String, isEnd: Bool = false) -> Date? {
     f.dateFormat = "yyyy-MM-dd"
     f.timeZone = .current
     guard let d = f.date(from: s) else { return nil }
-    return isEnd ? d.addingTimeInterval(24 * 3600 - 1) : d
+    guard isEnd else { return d }
+    // 用 Calendar 推进一天再减 1 秒，跨夏令时切换日也不会算成 23:59:58 或次日 00:59:58
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .current
+    let start = cal.startOfDay(for: d)
+    guard let nextDay = cal.date(byAdding: .day, value: 1, to: start) else { return nil }
+    return nextDay.addingTimeInterval(-1)
 }
 
 // MARK: - 文件工具

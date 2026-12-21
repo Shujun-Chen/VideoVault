@@ -40,9 +40,6 @@ func cmdInspect(_ dir: URL, names: [String]) {
                 ?? (r.value(forKey: "isLocallyAvailable") as? Bool)
                 ?? (r.value(forKey: "availableLocally") as? Bool)
             say("    type=\(r.type.rawValue) filename=\(r.filename) size=\(size) locallyAvailable=\(locallyAvailable.map { "\($0)" } ?? "unknown")")
-            // dump 所有可读 KVC 键，帮助识别状态字段
-            let mirror = Mirror(reflecting: r)
-            _ = mirror
         }
         // 尝试读取 asset 的云端状态（键不存在时会抛异常，逐个安全探测）
         for k in ["hasAdjustments", "isHidden", "isFavorite", "sourceType"] {

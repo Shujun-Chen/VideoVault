@@ -19,8 +19,12 @@ import Photos
 func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
     authorize()
     let entries = loadManifest(dir)
-    let ids = entries.map { $0.uuid }
-    say("清单记录 \(entries.count) 个已导出视频，正在与相册库匹配…")
+    // 同一 uuid 可能因 --no-dedup 重复导出而出现多行；按 uuid 去重并保留最后一条，
+    // 这样 notFound 统计不会把重复记录算成"相册中已不存在"。
+    var entryByUUID: [String: ManifestEntry] = [:]
+    for e in entries { entryByUUID[e.uuid] = e }
+    let ids = Array(entryByUUID.keys)
+    say("清单记录 \(entries.count) 行（\(ids.count) 个不同视频），正在与相册库匹配…")
 
     let opts = PHFetchOptions()
     opts.includeHiddenAssets = true
@@ -41,7 +45,7 @@ func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
     if notFound > 0 { say("相册中已不存在 \(notFound) 个（可能已被手动删除），自动跳过") }
 
     let sharedBytes = sharedAssets.reduce(Int64(0)) { sum, a in
-        sum + (entries.first { $0.uuid == a.localIdentifier }?.fileSize ?? 0)
+        sum + (entryByUUID[a.localIdentifier]?.fileSize ?? 0)
     }
     if !sharedAssets.isEmpty {
         if includeShared {
@@ -62,7 +66,7 @@ func cmdPurge(_ dir: URL, confirm: Bool, limit: Int, includeShared: Bool) {
     var totalBytes: Int64 = 0
     var dates: [Date] = []
     for a in assets {
-        if let e = entries.first(where: { $0.uuid == a.localIdentifier }) {
+        if let e = entryByUUID[a.localIdentifier] {
             totalBytes += e.fileSize ?? 0
             if let d = parseISO(e.creationDate) { dates.append(d) }
         }
