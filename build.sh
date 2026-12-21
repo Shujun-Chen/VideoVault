@@ -1,4 +1,6 @@
 #!/bin/zsh
-# 编译 VideoVault（兼容旧用法，等价于 make build）
+# 编译 VideoVault（等价于 make build）：
+#   Rust CLI 核心 + Go PhotoKit 桥接/网页 GUI 服务 + TypeScript 前端
+set -e
 cd "$(dirname "$0")"
-swiftc -O -swift-version 5 Sources/*.swift -o videovault && echo "编译完成: ./videovault"
+make build

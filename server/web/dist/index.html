@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VideoVault</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>VideoVault</h1>
+    <span class="sub">相册视频导出 / 恢复（拍摄日期保持不乱）</span>
+    <nav>
+      <button data-tab="overview" class="active">概览</button>
+      <button data-tab="export">导出</button>
+      <button data-tab="restore">恢复</button>
+      <button data-tab="purge">清理</button>
+    </nav>
+  </header>
+  <main id="app"></main>
+  <div id="picker" class="modal" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

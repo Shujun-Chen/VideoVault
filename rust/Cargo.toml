@@ -1,0 +1,21 @@
+[package]
+name = "videovault"
+version = "2.0.0"
+edition = "2021"
+description = "Date-preserving export/import of videos from macOS Photos (CLI core)"
+license = "MIT"
+
+[[bin]]
+name = "videovault"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+chrono = "0.4"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

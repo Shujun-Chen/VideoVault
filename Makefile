@@ -1,31 +1,41 @@
-.PHONY: build install check clean gui gui-run test
-
+# VideoVault — Rust CLI core + Go PhotoKit bridge / web GUI server + TypeScript frontend
 PREFIX ?= $(HOME)/.local
+CARGO  ?= cargo
+BUN    ?= bun
+GO     ?= go
 
-build:
-	@swiftc -O -swift-version 5 Sources/*.swift -o videovault
-	@echo "✅ 编译完成: ./videovault"
+.PHONY: build core web server install test typecheck gui gui-run clean
+
+build: core web server
+	@echo "✅ 构建完成: rust/target/release/videovault, build/videovault-server"
+
+core:
+	cd rust && $(CARGO) build --release
+
+web:
+	cd server && $(BUN) run build
+
+server: web
+	cd server && $(GO) build -o ../build/videovault-server .
 
 install: build
-	@mkdir -p $(PREFIX)/bin
-	@cp videovault $(PREFIX)/bin/videovault
-	@echo "✅ 已安装到 $(PREFIX)/bin/videovault"
+	mkdir -p $(PREFIX)/bin
+	cp rust/target/release/videovault $(PREFIX)/bin/videovault
+	cp build/videovault-server $(PREFIX)/bin/videovault-server
+	@echo "✅ 已安装到 $(PREFIX)/bin/videovault 与 $(PREFIX)/bin/videovault-server"
 
-check:
-	@swiftc -typecheck -swift-version 5 Sources/*.swift
-	@echo "✅ 静态检查通过"
+# 不需要照片权限：Rust 集成测试用 mock 桥接覆盖 CLI 契约与全部命令
+test: core
+	cd rust && $(CARGO) test
 
-gui:
-	@./build-gui.sh
+typecheck:
+	cd server && ./node_modules/.bin/tsc --noEmit
+
+gui: build
 
 gui-run: gui
-	@open build/VideoVault.app
-
-# 不需要照片权限、也不会碰相册的安全自检：只验证 CLI 的文本/JSON 输出契约
-test: build
-	@./Tools/smoke-test.sh
+	./build/videovault-server serve -open
 
 clean:
-	@rm -f videovault
-	@rm -rf build
-	@echo "🧹 已清理构建产物"
+	cd rust && $(CARGO) clean
+	rm -rf build server/node_modules

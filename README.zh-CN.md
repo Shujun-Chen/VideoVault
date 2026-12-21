@@ -1,83 +1,86 @@
 # VideoVault
 
-**把 macOS 相册里的视频批量导出到外置硬盘释放 iCloud 空间；之后随时导回，拍摄日期、收藏、地点、相册原样恢复。**
+**把 macOS 相册里的视频批量导出到外置硬盘释放 iCloud 空间，之后原样导回：拍摄日期、收藏状态、拍摄地点、所属相册全部保留。**
 
 [English](README.md) | 中文
 
 <p align="center">
-  <a href="https://github.com/Shujun-Chen/VideoVault"><img src="https://img.shields.io/badge/Swift-5.x-orange?style=flat-square&logo=swift" alt="Swift 5"></a>
+  <a href="https://github.com/Shujun-Chen/VideoVault"><img src="https://img.shields.io/badge/Rust-1.80%2B-000000?style=flat-square&logo=rust" alt="Rust"></a>
+  <a href="https://github.com/Shujun-Chen/VideoVault"><img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=flat-square&logo=go" alt="Go"></a>
+  <a href="https://github.com/Shujun-Chen/VideoVault"><img src="https://img.shields.io/badge/TypeScript-5.x-3178C6?style=flat-square&logo=typescript" alt="TypeScript"></a>
   <a href="https://github.com/Shujun-Chen/VideoVault"><img src="https://img.shields.io/badge/platform-macOS%2013%2B-blue?style=flat-square&logo=apple" alt="macOS 13+"></a>
   <a href="https://github.com/Shujun-Chen/VideoVault/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License"></a>
-  <a href="https://github.com/Shujun-Chen/VideoVault"><img src="https://img.shields.io/github/stars/Shujun-Chen/VideoVault?style=flat-square&logo=github" alt="GitHub stars"></a>
   <a href="https://github.com/Shujun-Chen/VideoVault/commits/main"><img src="https://img.shields.io/github/last-commit/Shujun-Chen/VideoVault?style=flat-square" alt="最后提交"></a>
 </p>
 
 ## 目录
 
 - [为什么需要 VideoVault](#为什么需要-videovault)
+- [技术架构](#技术架构)
 - [特性](#特性)
-- [日期为什么不会乱](#日期为什么不会乱)
+- [日期是怎么保住的](#日期是怎么保住的)
 - [安装](#安装)
 - [快速开始](#快速开始)
 - [用法](#用法)
-- [图形界面（可选）](#图形界面可选)
+- [网页 GUI](#网页-gui)
 - [数据文件](#数据文件)
 - [配置](#配置)
 - [已知限制](#已知限制)
+- [构建与测试](#构建与测试)
 - [FAQ](#faq)
-- [Roadmap](#roadmap)
 - [贡献](#贡献)
 - [许可](#许可)
 - [致谢](#致谢)
 
 ## 为什么需要 VideoVault
 
-占 iCloud 空间的大头通常是视频。删掉能腾空间，但时间线就没了：拍摄日期、所属相册、收藏状态都跟着丢。把 `.MOV` 拷到硬盘留住了字节，却留不住相册数据库里的记录——而且很多 iPhone 原片根本没有内嵌拍摄时间。
+占满 iCloud 的通常是视频。直接删除能腾空间，却会丢掉时间线：拍摄日期、所属相册、收藏标记。把 `.MOV` 拷到硬盘只保住了字节，保不住相册数据库里的记录——而且很多 iPhone 视频文件本身并不带拍摄时间。
 
-VideoVault 把外置硬盘当作一个**可逆的保险柜**：从相册导出到硬盘 → 从相册删除已导出视频释放 iCloud 空间 → 以后通过 PhotoKit 导回相册，拍摄日期、收藏、地点、相册都精确还原。
+VideoVault 把外置硬盘当作**可逆仓库**：从相册导出到硬盘 → 从相册清理已导出的视频释放 iCloud → 需要时再导回，日期、收藏、位置、相册通过 PhotoKit 原样恢复。
 
-交付形态是一个零依赖的 Swift 命令行工具 `videovault`，外加一个可选的原生 SwiftUI 图形界面 `VideoVault.app`（只是 CLI 的外壳，所有 PhotoKit 操作仍由 CLI 完成）。
+## 技术架构
+
+| 部分 | 语言 | 职责 |
+|---|---|---|
+| `rust/` | Rust | `videovault` 命令行：参数解析、筛选、清单/导入日志、日期计算、sha256、JSON 事件、文件日期写入（setattrlist）、全部命令策略。依赖：`serde`、`serde_json`、`sha2`、`chrono` |
+| `server/` | Go（cgo + Objective-C） | `videovault-server`：PhotoKit 桥接（`Foundation`、`Photos`、`CoreLocation`），以及本地网页 GUI 服务（以 `--json` 运行 Rust CLI 并提供作业接口） |
+| `server/web/` | TypeScript | 网页 GUI（概览 / 导出 / 恢复 / 清理），打包到 `web/dist` 并内嵌进 Go 二进制 |
+
+桥接刻意保持最小：只负责读取资产元数据、把单个资源写到文件、从文件创建资产、删除资产、报告授权状态。所有筛选、清单行、哈希和日期校验都在 Rust CLI 里完成。原来的 Swift CLI、SwiftUI 应用与辅助脚本（Python 完整性校验、Shell 冒烟测试）已删除，对应的检查改用 Rust 测试与 `videovault verify-integrity`。
 
 ## 特性
 
-- 📤 **导出**：把相册里的视频拷到任意目录，写入 `manifest.jsonl` 清单，并把拍摄日期同时写进文件的创建/修改时间作为第二份备份。
-- 🔁 **导回**：通过 `PHAssetCreationRequest` 在相册里重建资产，把精确到秒（含时区）的 `creationDate`、收藏标记、位置和所属相册写回去。
-- 🗑 **删除（purge）**：只删清单里的视频（按 `localIdentifier` 精确匹配），默认只预览，必须加 `--confirm` 才执行；删掉的先进**最近删除**。
-- 🛡 **iCloud 共享图库保护**：共享图库里的视频默认跳过（那是家庭成员共用的）；只有显式加 `--include-shared` 才一起删。
-- ☁️ **iCloud 按需下载**：本地没有原件的视频在导出时会自动从 iCloud 下载完整原片。
-- ⏯ **可续传**：重跑同一条命令会跳过已完成的部分（导出看清单，导回看 `imported.log.jsonl`）；CLI 每处理 150 个会主动退出以释放 PhotoKit 内存，再跑一次即可接着来。
-- 🔍 **校验与诊断**：`verify` 核对导回后的日期，`pending` 列出还没导出的视频，`inspect` 深度检查单个视频的资源构成，`Tools/verify-integrity.py` 按 sha256 全量核对磁盘文件。
-- 🧩 **`--json` 模式**：向后兼容的附加开关。加上后 stdout 只输出一行一个的 JSON 事件，人类可读文本转到 stderr；不加时输出与原来完全一致。
-- 🖥 **可选 GUI**：概览、导出、删除、导回四个页面，SwiftUI 实现，底层仍调用同一套 CLI。
-- 📴 **除 iCloud 相册外不联网**：无遥测、无第三方依赖（只用系统框架 PhotoKit / SwiftUI / Foundation）。
+- 📤 **导出** — 把相册视频拷到任意目录，写 `manifest.jsonl` 清单，并把拍摄日期写到文件的创建/修改时间作为第二份副本。
+- 🔁 **导入** — 按清单在相册重建资产，精确写回 `creationDate`（精确到秒、带时区）、收藏、位置、相册归属；不依赖文件内嵌元数据。
+- 🗑 **清理（purge）** — 只删除清单里记录的资产（`localIdentifier` 精确匹配），默认仅预览、需 `--confirm` 才执行；删除进入相册「最近删除」。
+- 🛡 **iCloud 共享图库保护** — 共享图库里的视频默认跳过（家庭成员共用）；需显式加 `--include-shared`。
+- ☁️ **iCloud 按需下载** — 不在本地的视频导出时自动从 iCloud 下载。
+- ⏯ **可续传** — 重复运行同一命令会跳过已完成项（导出看清单，导入看 `imported.log.jsonl`）；每 150 个为一处理批次，可简单再跑一次续传。
+- 🔍 **校验与诊断** — `verify` 核对导入后的日期，`pending` 列出尚未导出的视频，`inspect` 查看单个资产的资源构成，`verify-integrity` 按清单做全量 sha256 校验。
+- 🧩 **`--json` 模式** — 向后兼容开关：stdout 只输出一行一个 JSON 事件，人类可读文本转到 stderr；不加时文本输出与原来一致。
+- 🖥 **网页 GUI** — 浏览器里的概览 / 导出 / 恢复 / 清理界面，消费同一套 CLI 事件。
 
-## 日期为什么不会乱
+## 日期是怎么保住的
 
-导入时通过 PhotoKit 的 `creationDate` 把拍摄日期**直接写进相册数据库**，完全不依赖文件内嵌元数据。
+导入时拍摄日期通过 PhotoKit 的 `creationDate` **直接写进相册数据库**，不依赖文件内嵌元数据。
 
-双保险：
+双重保险：
 
-1. `manifest.jsonl` 记录每个视频的精确拍摄日期（ISO 8601，精确到秒，含时区）、收藏状态、位置、所属相册和 sha256；
-2. 导出时把同一个日期写进文件的创建/修改时间——即使清单丢了，文件本身也带着正确日期。
+1. `manifest.jsonl` 记录每个视频的精确拍摄日期（ISO 8601，秒级、带时区）、收藏标记、位置、所属相册与 sha256。
+2. 导出时同一日期也写入文件的创建/修改时间，即使没有清单，文件本身也带着正确日期。
 
 ## 安装
 
-要求：macOS 13 及以上，Xcode Command Line Tools（`swiftc`）。
+要求：macOS 13 或更高、Rust 工具链（`cargo`）、Go 1.22+、Bun（打包 GUI 前端）以及 Xcode Command Line Tools（为 Go cgo 桥接编译 Objective-C）。
 
 ```bash
 git clone https://github.com/Shujun-Chen/VideoVault.git
 cd VideoVault
-make install          # 编译并安装到 ~/.local/bin/videovault
+make build            # Rust CLI + 前端包 + Go 服务
+make install          # 把 videovault 与 videovault-server 装到 ~/.local/bin
 ```
 
-或者只编译不安装：
-
-```bash
-make build            # 产物为 ./videovault
-make test             # 不需要照片权限的 CLI 输出契约自检
-```
-
-`build.sh` 保留为 `make build` 的等价写法。
+`build.sh` 是 `make build` 的等价封装。
 
 ## 快速开始
 
@@ -85,29 +88,21 @@ make test             # 不需要照片权限的 CLI 输出契约自检
 # 1. 看看相册里有多少视频
 videovault list
 
-# 2. 导出（排除最近 30 天，避免把刚拍的删掉）
+# 2. 导出除最近 30 天外的全部视频
 videovault export /Volumes/MyDrive/VideoBackup --exclude-days 30
 
-# 3. 先预览要删什么，再确认执行
+# 3. 预览清理范围，再确认
 videovault purge /Volumes/MyDrive/VideoBackup
 videovault purge /Volumes/MyDrive/VideoBackup --confirm
 
-# 4. 到相册 App →「最近删除」→ 全部删除，iCloud 空间才真正释放
+# 4. 在相册 App 清空「最近删除」，iCloud 空间才真正释放
 
-# 5. 以后随时导回
+# 5. 需要时随时导回
 videovault import /Volumes/MyDrive/VideoBackup --dry-run
 videovault import /Volumes/MyDrive/VideoBackup
 ```
 
-purge 预览输出示例（数值为示例）：
-
-```text
-🛡 已跳过 210 个 iCloud 共享图库视频（20.47 GB），它们归家庭成员共用，不受影响
-即将从相册删除 1242 个已导出视频:
-  总大小: 138.82 GB
-```
-
-首次运行需要照片访问权限。如果 macOS 弹不出授权框（后台进程、某些 IDE 内置终端、自动化脚本），请在**系统自带的「终端」App** 里运行一次 `videovault list` 完成授权，再回到原环境使用；`videovault list` 会直接提示当前授权状态。
+首次运行需要照片权限。macOS 会把权限归属到运行 CLI 的程序（终端或 IDE）。如果没有弹出授权提示，请先在内置「终端」App 里运行一次 `videovault list` 授予完整访问权限，再回到原环境。`videovault list` 会报告当前授权状态。
 
 ## 用法
 
@@ -115,15 +110,15 @@ purge 预览输出示例（数值为示例）：
 videovault <命令> <参数…> [--json]
 ```
 
-`--json` 可以加在任何命令后面：此时 stdout 只输出 JSON 事件（一行一个），人类可读文本转到 stderr。
+任何命令都可追加 `--json`：stdout 只输出 JSON 事件（一行一个），人类可读文本转到 stderr。
 
 ### `list`
 
 ```bash
-videovault list [--album 相册名]
+videovault list [--album <相册名>]
 ```
 
-概览相册中的视频数量、总大小和年份分布；`--album` 只看指定相册。
+概览视频数量、总大小、年份分布；`--album` 限定到单个相册。
 
 ### `export`
 
@@ -131,16 +126,7 @@ videovault list [--album 相册名]
 videovault export <输出目录> [选项]
 ```
 
-| 选项 | 说明 |
-|---|---|
-| `--album 相册名` | 只导出指定相册 |
-| `--from YYYY-MM-DD` | 只导出该日期（含）之后拍摄的 |
-| `--to YYYY-MM-DD` | 只导出该日期（含）之前拍摄的 |
-| `--favorites` | 只导出收藏 |
-| `--limit N` | 只导出前 N 个 |
-| `--exclude-days N` | 排除最近 N 天内拍摄的（如 30 = 把最近一个月留在相册里） |
-| `--version current\|original` | `current`（默认）：导出编辑后的当前版本，缺失时回退原片；`original`：始终导出未编辑的原片 |
-| `--no-dedup` | 忽略已有清单记录，强制重新导出 |
+选项：`--album`、`--from YYYY-MM-DD`、`--to YYYY-MM-DD`、`--favorites`、`--limit N`、`--exclude-days N`、`--version current|original`（默认 current：优先编辑版，取不到回退原片；original：始终原片）、`--no-dedup`。
 
 ### `import`
 
@@ -148,13 +134,7 @@ videovault export <输出目录> [选项]
 videovault import <目录> [选项]
 ```
 
-| 选项 | 说明 |
-|---|---|
-| `--album 相册名` | 覆盖清单中的相册，导入到指定相册 |
-| `--dry-run` | 预览，不实际导入 |
-| `--limit N` | 只导入前 N 个 |
-
-已导入过的文件（记录在 `imported.log.jsonl`）会自动跳过，可重复执行续传。
+选项：`--album <相册名>`（覆盖清单里的相册）、`--dry-run`（仅预览）、`--limit N`。已导入的（记录在 `imported.log.jsonl`）会跳过，可重复运行续传。
 
 ### `purge`
 
@@ -162,81 +142,74 @@ videovault import <目录> [选项]
 videovault purge <目录> [--confirm] [--limit N] [--include-shared]
 ```
 
-把清单里已导出的视频从相册删除（释放 iCloud 空间用）。默认仅预览，加 `--confirm` 执行。共享图库默认跳过，加 `--include-shared` 才会连共享图库一起删。删除后可在相册「最近删除」中恢复。
+只删除清单里列出的视频。默认预览，`--confirm` 才执行。共享图库默认跳过，`--include-shared` 显式包含。删除后可在相册「最近删除」恢复。
 
 ### 其他命令
 
-| 命令 | 说明 |
-|---|---|
-| `videovault pending <目录> [--exclude-days N]` | 列出还没导出的视频及其资源状态 |
-| `videovault verify <目录>` | 核对已导回视频在相册中的日期是否与清单一致 |
-| `videovault inspect <目录> <文件名…>` | 深度检查单个视频的资源构成（排查导出失败） |
-| `videovault delete <目录> [--confirm]` | 删除通过本工具导入的视频（清理测试或重复导入） |
-| `python3 -I Tools/verify-integrity.py <目录>` | 磁盘文件与 `manifest.jsonl` 的全量 sha256 校验（退出码 0 = 全部一致） |
+- `videovault pending <目录> [--exclude-days N]` — 列出未导出视频及其资源状态
+- `videovault verify <目录>` — 核对恢复后的视频日期是否与清单一致
+- `videovault inspect <目录> <文件名…>` — 深入查看单个视频的资源构成
+- `videovault delete <目录> [--confirm]` — 删除通过本工具 import 导入的视频（清理测试/重复项）
+- `videovault verify-integrity <目录>` — 按 `manifest.jsonl` 对磁盘文件做全量 sha256 校验（退出码 0 = 全部一致）
 
-## 图形界面（可选）
+## 网页 GUI
 
 ```bash
-make gui          # 编译并打包到 build/VideoVault.app
-make gui-run      # 打包并打开
+make gui-run          # 构建并在浏览器打开 http://127.0.0.1:8788/
+# 或手动：
+./build/videovault-server serve -open
 ```
 
-| 界面 | 实际调用 | 说明 |
+| 页面 | 调用 | 说明 |
 |---|---|---|
 | 概览 | `videovault list --json` | 数量、大小、年份分布、拍摄范围 |
-| 导出 | `videovault export <目录> --json` | 流式进度；自动循环续跑直到待导出为 0 |
-| 删除 | `videovault purge <目录> --json` → 确认后 `--confirm` | 先只读预览，再二次确认；共享图库默认跳过 |
-| 导回 | `videovault import <目录> --json` + `verify` | 流式进度、可中断续传，完成后自动核对日期 |
+| 导出 | `videovault export <目录> --json` | 流式进度；批次结束（`restart`）自动继续下一批 |
+| 清理 | `videovault purge <目录> --json`，再 `--confirm` | 先只读预览，再显式二次确认；默认跳过共享图库 |
+| 恢复 | `videovault import <目录> --json` + `verify` | 流式进度、可续传、最后校验日期 |
 
-几点说明：
-
-- `--json` 是向后兼容的附加开关：不加时输出与以前逐字一致；加上后 stdout 只有 JSON 事件。
-- CLI 每处理 150 个会主动退出以释放 PhotoKit 内存；GUI 把它当作「本批完成」并立刻续跑，进度跨批次累积。
-- 任务运行中关闭窗口不会静默杀进程；退出 App 时会提示，确认后才中断。
-- 编译 GUI 需要 Xcode 工具链（SwiftUI 的 `@State` 等宏依赖 Xcode 的宏插件，只有 Command Line Tools 编不了 GUI 源码）。GUI 的 `Info.plist` 声明了 `NSPhotoLibraryUsageDescription`，作为 CLI 的父进程会把 TCC 授权传给 CLI。
+Go 服务只监听 `127.0.0.1`，内嵌 TypeScript 包，本身不碰相册：它运行 `videovault <命令> --json` 并把事件转发给页面。
 
 ## 数据文件
 
-导出目录里会有两个账本文件，**请勿删除**：
+导出目录里有两个账本文件——**不要删除**：
 
-| 文件 | 作用 |
-|---|---|
-| `manifest.jsonl` | 每个视频一行 JSON：uuid（`localIdentifier`）、filename、exportedFile、creationDate、modificationDate、duration、favorite、经纬度/海拔、version、fileSize、sha256、albums |
-| `imported.log.jsonl` | 已导回相册的记录，防止重复导入 |
+- `manifest.jsonl`：每个视频一行 JSON（uuid、filename、exportedFile、creationDate、modificationDate、duration、favorite、latitude/longitude/altitude、version、fileSize、sha256、albums）
+- `imported.log.jsonl`：已导回相册的记录，防止重复导入
 
 ## 配置
 
-没有配置文件，也没有环境变量，行为完全由命令行参数控制。导出目录可以是任何挂载的卷，只要有足够空间。
+没有配置文件，行为完全由命令行参数控制。开发调试时可用 `VIDEOVAULT_BRIDGE` 覆盖桥接程序路径，`VIDEOVAULT_CLI` 覆盖 Go 服务调用的 CLI 路径。
 
 ## 已知限制
 
-- **编辑过的视频**：默认导出编辑后的版本；若该版本在 iCloud 上缺失，会自动回退到原片（清单 `version` 字段标注 `original` / `edited`）。
-- **「隐藏」状态**不恢复（已记录在清单中，可手动处理）。
-- **共享图库识别**依赖 PhotoKit 属性 `participatesInLibraryScope`；公开的 `sourceType` 对共享图库和普通资产都返回 `1`。若未来 macOS 上该属性不可用，程序会保守地当作*不是*共享图库——升级系统后建议先跑一次 `purge` 预览确认数字。
-- **共享相簿与共享图库是两回事**：共享相簿（`sourceType == 2`）是别人分享给你的独立相簿；iCloud 共享图库则把资产混在主图库里。
-- **purge 是两步**：删除只把视频移进「最近删除」，要真正释放 iCloud 空间还得手动清空「最近删除」。
-- GUI 无法仅靠 Command Line Tools 编译（见上）。
+- **编辑过的视频**：默认导出编辑后的版本，若该版本不在 iCloud 则回退原片（清单的 `version` 记为 `original` 或 `edited`）。
+- **隐藏状态**不恢复（清单有记录，可手动处理）。
+- **共享图库判定**依赖 PhotoKit 的 `participatesInLibraryScope` 属性；公开的 `sourceType` 对共享和普通资产都返回 `1`。若未来 macOS 不再提供该属性，工具会保守地当作**非共享**处理——升级系统后请先跑一次 `purge` 预览核对数字。
+- **共享相簿 ≠ 共享图库**：共享相簿（`sourceType == 2`）是别人分享给你的独立相簿；iCloud 共享图库的资产混在主图库里。
+- **清理是两步**：删除只是移入「最近删除」，需在相册 App 手动清空才真正释放 iCloud 空间。
+- GUI 是 `videovault-server` 提供的本地网页，不是原生 App 包；照片权限归属到启动它的终端/浏览器会话，必要时先在终端运行一次 CLI 完成授权。
+
+## 构建与测试
+
+```bash
+make build        # Rust release CLI、TS 前端包、Go 服务
+make test         # cargo test：8 个基于 mock 桥接的端到端 CLI 测试
+make typecheck    # 对 GUI 源码运行 tsc --noEmit
+```
+
+Rust 测试用 mock 脚本（`VIDEOVAULT_BRIDGE`）替换 Go 桥接，不需要照片权限，也不会触碰真实资产。覆盖：帮助/JSON 错误契约、list 文本+JSON、导出清单+日期写入+续传+完整性（篡改检测）、purge 预览绝不删除且跳过共享图库、确认删除、import dry-run + 可续传导入 + 传给桥接的参数、pending/inspect/verify（一致与不一致）、相册不存在的错误、重名文件处理。
 
 ## FAQ
 
-**VideoVault 会把视频上传到别处吗？** 不会。它只通过系统框架和 PhotoKit / iCloud Photos 打交道，没有服务器、没有遥测、没有第三方包。
-**清单丢了怎么办？** 导出的文件本身还带着拍摄日期（写在文件创建/修改时间里）；但收藏、位置、相册和 sha256 校验仍依赖清单，请妥善保留。
-**purge 安全吗？** 它严格按清单里的 `localIdentifier` 匹配、不碰清单之外的任何资产，默认只预览、必须 `--confirm`，共享图库默认跳过，删掉的东西 30 天内还能从「最近删除」找回。
-**导出或导回中断了能重跑吗？** 能。两者都可续传：导出查清单，导回查 `imported.log.jsonl`。
-**为什么我的视频没被导出？** 跑 `videovault pending <目录>` 看还剩什么及其资源状态，或用 `videovault inspect <目录> <文件名>` 看细节。
-
-## Roadmap
-
-以下只是想法，不是承诺：
-
-- [ ] GUI 里可选的日期范围 / 相册筛选
-- [ ] 在 PhotoKit 允许的范围内恢复相册「隐藏」标记
-- [ ] GUI 重启后仍可续传的导回进度
-- [ ] 对仅存于 iCloud 的资产输出更详细的诊断信息
+**VideoVault 会上传数据吗？** 不会。只通过系统框架与 PhotoKit / iCloud Photos 交互；没有服务器、没有遥测、没有第三方服务。
+**清单丢了怎么办？** 导出文件仍带着创建/修改时间里的拍摄日期；但收藏、位置、相册与 sha256 校验仍依赖清单。
+**purge 安全吗？** 严格按清单 `localIdentifier` 匹配，不碰清单外的任何内容，默认预览、需 `--confirm`、默认跳过共享图库，删除项 30 天内可在「最近删除」找回。
+**中断的导出/导入能续吗？** 能。导出看清单，导入看 `imported.log.jsonl`。
+**为什么视频没被导出？** 运行 `videovault pending <目录>` 看剩余项与资源状态，或用 `videovault inspect <目录> <文件名>` 查看细节。
 
 ## 贡献
 
-欢迎提 Issue 和 PR。请保持改动可验证：提交前跑 `make build && make test`，保持 CLI 文本输出向后兼容，不要把个人媒体、清单或日志提交进仓库。提交即表示你的改动按 MIT 许可授权。
+欢迎 Issue 与 PR。请保持改动可验证：PR 前运行 `make test && make typecheck`，保持 CLI 文本输出向后兼容，不要提交个人媒体、清单或日志。贡献按 MIT 许可。
 
 ## 许可
 
@@ -244,5 +217,5 @@ make gui-run      # 打包并打开
 
 ## 致谢
 
-- Apple [PhotoKit](https://developer.apple.com/documentation/photokit) 与 [SwiftUI](https://developer.apple.com/documentation/swiftui)：系统框架让「保日期往返」成为可能。
-- 「导出到硬盘、释放云端、日后还原」的工作流思路；VideoVault 是独立实现。
+- 苹果 [PhotoKit](https://developer.apple.com/documentation/photokit)：实现日期保真往返的系统框架。
+- 名字与思路来自「导出到硬盘、释放云空间、之后再恢复」的工作流；VideoVault 是独立实现。
